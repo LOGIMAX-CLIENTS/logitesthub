@@ -105,3 +105,8 @@ the server: `tester lessons <project> --json` (read them too - they are newer an
 42. **`tester run show 1875` ran as a test** (server #225) and saved two new cases. Fixed for short words like this, longer
     ones still run. Avoid: check a subcommand in `tester help` first. Server run details are on the run page.
 43. **A click on the hidden input of a Bootstrap toggle button timed out** (server #220). Fixed: the click goes to its label.
+44. **Every Type wrote into E-Mail and still passed** (TC-225, run 5807, Customer Add). eTail's `#email` clears an empty
+    or invalid value on blur and calls `$(this).focus()`, so after `Press Tab in Mobile` the focus never left it: password,
+    Address1 and pincode all went into E-Mail and Save failed later with "mandatory fields empty". Fixed: a Type / Type the
+    keys step now fails when its text landed in another field, naming that field. Avoid: when a form has a self-validating
+    E-Mail (or similar) box, fill it with a valid unique value (e.g. `test{{new_mobile}}@example.com`) before leaving it.
