@@ -66,6 +66,16 @@ test('login: none and a case with its own sign-in skip the helper (lesson 107)',
   assert.ok(skipsLogin('---\nlogin: none\n---\n\n# T\n\nWait 2 seconds.\n'));
   assert.ok(skipsLogin('# T\n\n## Sign in\nWait 2 seconds.\n'));
   assert.ok(!skipsLogin('---\ncase_id: 7\n---\n\n# T\n\nWait 2 seconds.\n'));
+  assert.ok(skipsLogin('# T\n\n## Login\nWait 2 seconds.\n'));
+  assert.ok(skipsLogin('# T\n\n## Sign in as admin\nType {{username}} into the User Name field (#username).\n'));
+  assert.ok(skipsLogin('# T\n\n## Open and login\nNavigate to {{base_url}}admin/login.\nClick the Sign In button (#submit_login).\n'));
+});
+
+test('a section that only names a "Login Password" field keeps the helper (TC-228, runs 5963-5965)', () => {
+  const { skipsLogin } = require('../lib/testcase');
+  assert.ok(!skipsLogin('# T\n\n## Only Login Password empty\nType \'\' into the Login Password field (#passwd).\nClick the Save button (#save).\n'));
+  assert.ok(!skipsLogin('# T\n\n## Login Id check\nAssert the Login Id field (#login_id) shows \'x\'.\n'));
+  assert.ok(!skipsLogin('# T\n\n## Customer login settings\nClick the Save button (#save).\n'));
 });
 
 test('several hints in one sentence are several actions (AI)', () => {
