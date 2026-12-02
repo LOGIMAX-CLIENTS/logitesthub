@@ -110,3 +110,8 @@ the server: `tester lessons <project> --json` (read them too - they are newer an
     Address1 and pincode all went into E-Mail and Save failed later with "mandatory fields empty". Fixed: a Type / Type the
     keys step now fails when its text landed in another field, naming that field. Avoid: when a form has a self-validating
     E-Mail (or similar) box, fill it with a valid unique value (e.g. `test{{new_mobile}}@example.com`) before leaving it.
+45. **"## Only Login Password empty" switched the login helper off** (TC-228, runs 5963-5965). Any `##` title with the
+    word Login / Sign in counted as the case's own sign-in, so the helper was skipped and every run met the Sign In page;
+    the assistant blamed the environment's user / password three times. Fixed: only a title that starts with Sign in /
+    Login (not "Login Password", "Login Id"), or a login-named section that really signs in, skips the helper. Avoid:
+    when a run has no "Sign in" section and lands on admin/login, check the case's `##` titles before the environment.
