@@ -50,8 +50,13 @@ class Urls(unittest.TestCase):
         self.assertEqual(pageprobe.nav_urls(t), ['{{base_url}}index.php/customer/add'])
         got = pageprobe.rebase(['https://other.site/x/admin/index.php/billing/add?a=1', 'https://other.site/y/page',
                                 'https://staging.example.com/admin/report'], 'https://staging.example.com/admin/')
-        self.assertEqual(got, ['{{base_url}}index.php/billing/add?a=1', 'https://staging.example.com/admin/report'])
+        self.assertEqual(got, ['{{base_url}}index.php/billing/add?a=1', '{{base_url}}report'])
         self.assertEqual(pageprobe.page_key('{{base_url}}index.php/customer/add'), 'customer/add')
+        # AMS: base_url already ends with index.php/ (run #6044 opened .../index.php/index.php/customer/add)
+        b = 'https://staging.example.com/admin/index.php/'
+        self.assertEqual(pageprobe.rebase(['https://staging.example.com/admin/index.php/customer/add',
+                                           'https://other.example.com/admin/index.php/billing/add'], b),
+                         ['{{base_url}}customer/add', '{{base_url}}billing/add'])
         self.assertEqual(pageprobe.page_key('https://app.example.com/#/orders/new?x=1'), 'orders/new')
         self.assertEqual(pageprobe.page_key('https://app.example.com/web/settings/users'), 'settings/users')
 
