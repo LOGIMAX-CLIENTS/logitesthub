@@ -76,6 +76,11 @@ Assert the text '<text>' is visible.
 Assert the <label> field (#id) shows '<value>'.
 Assert the <label> (#id) is visible.
 Assert the <label> (#id) is not visible.               hidden, or not on the page
+Assert the <label> field (#id) is required and empty.  after Save: the browser blocked it for this field (one field
+                                                       per Save - the browser stops at the first empty one; a read-only
+                                                       required field never blocks). Never assert 'Please fill out
+                                                       this field' as text: it is a browser bubble, not page text
+Assert the <label> field (#id) shows the message '<text>'.   browser message, placeholder set by a script, or error label
 Assert the page title contains '<text>'.  /  Assert the current URL contains '<text>'.
 Remember SQL "<SELECT ...>" as <name>.
 Assert SQL "<SELECT ...>" returns '<value>'.  /  returns a row  /  returns no rows
