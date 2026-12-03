@@ -29,6 +29,7 @@ MAX_URLS = 2            # pages opened per probe (one browser, one sign-in)
 TIMEOUT = 120
 NAV = re.compile(r'^\s*(?:\d+\.\s*|[-*]\s*)?navigate to (\S+?)\.?\s*$', re.I | re.M)
 STEP_ID = re.compile(r'\((#[\w-]+)\)')
+NOT_FOUND = re.compile(r'\b(404|page not found|not found)\b', re.I)
 LOGIN_PAGE = re.compile(r'(^|/)(admin/)?(login|signin|auth)\b', re.I)
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS screen_facts (
@@ -72,13 +73,17 @@ def rebase(urls, base):
     """URLs moved onto the environment the test runs on: a CodeIgniter page as {{base_url}}index.php/..., another URL
     only when it is on that environment's host (a run on another environment must not be opened with these logins)."""
     from urllib.parse import urlparse
-    host, out = urlparse(str(base or '')).netloc.lower(), []
+    base = str(base or '')
+    host, out = urlparse(base).netloc.lower(), []
+    in_base = '/index.php' in urlparse(base).path   # AMS: base_url ends with .../index.php/ - never add it twice
     for u in urls:
         u = str(u or '')
         if u.startswith('{{'):
             v = u
+        elif base and u.startswith(base):
+            v = '{{base_url}}' + u[len(base):]
         elif '/index.php/' in u:
-            v = '{{base_url}}index.php/' + u.split('/index.php/', 1)[1]
+            v = '{{base_url}}' + ('' if in_base else 'index.php/') + u.split('/index.php/', 1)[1]
         elif host and urlparse(u).netloc.lower() == host:
             v = u
         else:
@@ -144,9 +149,12 @@ def facts_for(con, project, env, urls, progress=None):
                 continue
             row = con.execute('SELECT * FROM screen_facts WHERE project_id=? AND env_id=? AND page=?',
                               (project['id'], env['id'], pg)).fetchone()
+            kept = json.loads(row['facts']) if row and row['facts'] else None
+            if kept and NOT_FOUND.search(' '.join([kept.get('title') or ''] + (kept.get('heads') or []))):
+                row = kept = None   # kept before Page Not Found was refused: open it again
             if row and _fresh(row):
-                if row['facts']:
-                    out[pg] = json.loads(row['facts'])
+                if kept:
+                    out[pg] = kept
             elif len(todo) < MAX_URLS:
                 todo.append(u)
         if todo:
@@ -162,6 +170,10 @@ def facts_for(con, project, env, urls, progress=None):
                 err = res.get('error') or (p or {}).get('error') or ('' if p else 'not opened')
                 if p and not err and p.get('final_url') and page_of(p['final_url']) != page_of(p.get('url')):
                     err = f"the page went to {page_of(p['final_url'])} instead (signed out, or no access)"
+                if p and not err and NOT_FOUND.search(' '.join([p.get('title') or ''] + (p.get('heads') or []))):
+                    # a wrong address must not reach the AI as facts: it took "Page Not Found" as the screen's
+                    # state and switched to a back-door link that skips the form's script (run #6044)
+                    err = 'the page says Page Not Found (wrong address)'
                 facts = None if err else {k: p.get(k) for k in ('url', 'title', 'heads', 'popup', 'messages', 'fields',
                                                                  'buttons', 'traps')}
                 if facts:
