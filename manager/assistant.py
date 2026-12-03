@@ -156,7 +156,7 @@ HISTORY = 14            # messages sent to the AI (latest)
 
 # ---------------------------------------------------------------- AI context + call
 
-def project_context(con, p, env_id=None, code_env=None, user=None):
+def project_context(con, p, env_id=None, code_env=None, user=None, pages=None):
     """What the AI needs to write a runnable case for this project: login helper yes/no, the module list with page
     links (so it picks the right screen and URL), the environment and the variable names it may use."""
     import envs
@@ -220,7 +220,7 @@ def project_context(con, p, env_id=None, code_env=None, user=None):
     else:
         lines.append('Module list: none yet (leave module / sub_module empty).')
     import lessons
-    learned = lessons.prompt_text(con, p['id'])
+    learned = lessons.prompt_text(con, p['id'], pages)   # the lessons of the screens this test uses come first
     if learned:
         lines.append(learned)
     return '\n'.join(lines)
@@ -738,9 +738,20 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
         live =knowledge.settings_text(p['name'], envs.get(con(), env_id, me))   # profile / retail settings, read now
         if live:
             flows = (flows + '\n' if flows else '') + live
-        context = project_context(con(), p, env_id, code_env if code else None, me) + ('\n' + flows if flows else '')
         import provensteps   # what already worked / never worked on these pages in this project's runs
+        import pageprobe   # the screens this test uses, read live from the environment (nothing saved)
         trow = con().execute('SELECT case_id FROM chat_threads WHERE id=?', (tid,)).fetchone()
+        crow = con().execute('SELECT content FROM cases WHERE id=?', (trow['case_id'],)).fetchone() \
+            if trow and trow['case_id'] else None
+        urls = pageprobe.nav_urls((crow['content'] if crow else '') + '\n' + '\n'.join(h['text'] for h in hist))
+        if not urls:   # a new test: the screens the user's words match in this project's runs
+            urls = provensteps.top_urls(con(), p['id'], talk, trow['case_id'] if trow else None)
+        urls = pageprobe.rebase(urls, run_env['base_url'] if run_env else '')
+        screens = [pageprobe.page_key(u) for u in urls]
+        context = project_context(con(), p, env_id, code_env if code else None, me, screens) + ('\n' + flows if flows else '')
+        facts = pageprobe.facts_for(con(), p, run_env, urls[:pageprobe.MAX_URLS], lambda t: set_progress(key, t))
+        if facts:
+            context += '\n' + pageprobe.facts_text(facts)
         proven = provensteps.proven_text(con(), p['id'], talk, trow['case_id'] if trow else None)
         if proven:
             context += '\n' + proven
@@ -766,9 +777,17 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
             if draft and code_root:
                 set_progress(key, 'Checking that the field ids are in the code')
             return checks, elementcheck.check(draft, code_root)
+
+        def live_check(draft):   # the draft's steps against the live screens it opens (a new screen is opened now)
+            new = [u for u in pageprobe.rebase(pageprobe.nav_urls(draft_to_text(draft)), run_env['base_url'] if run_env else '')
+                   if pageprobe.page_key(u) not in facts] if draft else []
+            if new:
+                facts.update(pageprobe.facts_for(con(), p, run_env, new[:pageprobe.MAX_URLS], lambda t: set_progress(key, t)))
+            return pageprobe.check(draft, facts)
         import draftlint   # step shapes that keep failing (a dropdown / hidden id guessed with SQL)
         checks, elems = check(draft)
         lint = draftlint.check(draft)
+        live = live_check(draft)
         for _round in range(2):   # auto-heal: what the database / the code says goes back to the assistant, up to 2 times
             notes = []
             an = data.get('analysis') if isinstance(data.get('analysis'), dict) else None
@@ -779,6 +798,9 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
                 notes.append(preflight_note(checks, run_env['name']))
             if lint:
                 notes.append(draftlint.note(lint))
+            if live:
+                shown = {pageprobe.page_key(u) for u in pageprobe.nav_urls(draft_to_text(draft))}
+                notes.append(pageprobe.note(live, {k: v for k, v in facts.items() if k in shown}))
             bad_el = [e for e in elems if not e['ok']]
             if bad_el:
                 notes.append('ELEMENT CHECK (looked up in the application code just now): ' + '; '.join(
@@ -790,7 +812,7 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
                 break
             set_progress(key, 'Fixing the draft: ' + ' and '.join(w for w, bad in [
                 ('a database check failed', checks and not checks[-1]['ok']), ('a field id is not in the code', bad_el),
-                ('a step checks a guessed id', lint)] if bad))
+                ('a step checks a guessed id', lint), ('the live screen differs', live)] if bad))
             said = (data.get('reply') or '') + ('\nDRAFT: ' + draft.get('title', '') + '\n' + draft_to_text(draft) if draft else '')
             hist2 = hist + [{'role': 'assistant', 'text': said}, {'role': 'user', 'text': '\n'.join(notes)}]
             data2, usage2, model2, err2 = ask_ai(hist2, context, code, key)
@@ -802,16 +824,17 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
             hist = hist2
             checks, elems = check(draft)
             lint = draftlint.check(draft)
+            live = live_check(draft)
         analysis = data.get('analysis') if isinstance(data.get('analysis'), dict) else None
         if not fixing:
             analysis = None
         elif analysis and (analysis.get('verdict') in ('app_bug', 'not_sure') or analysis.get('confident') is False):
             # an app bug waits for the developer; an unproven cause is asked about - neither is sent to run as a guess
-            draft, checks, elems, lint = None, [], [], []
+            draft, checks, elems, lint, live = None, [], [], [], []
         PROGRESS.pop(key, None)
         u = data.get('understanding') or {}
         out = {'preflight': {'env': run_env['name'] if run_env else None, 'checks': checks} if checks else None,
-               'lint': lint or None,
+               'lint': lint or None, 'live': live or None,
                'elements': {'checked': len(elems), 'missing': [e for e in elems if not e['ok']]} if elems else None,
                'readiness': data.get('readiness') if isinstance(data.get('readiness'), dict) else None,
                'understanding': u, 'questions': data.get('questions') or [], 'choices': data.get('choices') or [], 'draft': draft,
