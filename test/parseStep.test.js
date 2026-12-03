@@ -99,3 +99,11 @@ test('a BOM at the start of a case does not hide its front matter (TC-8)', () =>
   assert.strictEqual(tc.title, 'Title');
   assert.strictEqual(tc.steps.length, 1);
 });
+
+test('a Claude Code error shows its real reason, not always "not signed in" (chat t=86)', () => {
+  const { claudeError } = require('../lib/ai');
+  const rate = claudeError('Claude AI usage limit reached, max tokens per minute');
+  assert.ok(rate.includes('usage limit reached') && !rate.includes('sign-in problem'), rate);
+  const auth = claudeError('Invalid bearer token sk-ant-oat01-abcdefghijklmnopqrstuvwxyz. Please run /login');
+  assert.ok(auth.includes('Invalid bearer token') && auth.includes('sign-in problem') && !auth.includes('abcdefghij'), auth);
+});
