@@ -60,6 +60,8 @@ def migrate(con):
         con.execute("ALTER TABLE lessons ADD COLUMN review VARCHAR(16) NOT NULL DEFAULT 'new', "
                     "ADD COLUMN review_note VARCHAR(500) NULL, ADD COLUMN reviewed_by VARCHAR(64) NULL, "
                     "ADD COLUMN reviewed_at VARCHAR(32) NULL")
+    if 'page' not in have:   # the screen a lesson is about (provensteps.page_of), found from its run / case on first use
+        con.execute("ALTER TABLE lessons ADD COLUMN page VARCHAR(191) NULL")
 
 
 def clean(data):
@@ -122,17 +124,75 @@ def as_json(r):
             'case_id': r['case_id'], 'run_id': r['run_id'], 'created_by': r['created_by'], 'updated_at': r['updated_at']}
 
 
-def prompt_text(con, pid):
-    """Lessons as prompt lines for the AI that writes test cases ('' when there are none). App bugs are left out:
-    they say nothing about how to write a test."""
-    rs = con.execute("SELECT title, avoid, fix FROM lessons WHERE project_id=? AND active=1 AND kind<>'app_bug' "
-                     'ORDER BY hits DESC, id DESC LIMIT ?', (pid, PROMPT_MAX)).fetchall()
-    if not rs:
-        return ''
-    out = ['Lessons learned in this project (mistakes made before - do not repeat them):']
+def _page_of_lesson(con, r):
+    """The screen a lesson is about: the page of the step that failed in its run, else the last page its case opens."""
+    import provensteps
+    if r['run_id']:
+        run = con.execute('SELECT run_dir FROM runs WHERE id=?', (r['run_id'],)).fetchone()
+        if run and run['run_dir']:
+            try:
+                steps = db.read_run_events(run['run_dir'])[1]
+            except Exception:
+                steps = []
+            bad = [s for s in steps if s.get('status') == 'failed' and s.get('url')]
+            if bad:
+                return provensteps.page_of(bad[0]['url'])
+    if r['case_id']:
+        c = con.execute('SELECT content FROM cases WHERE id=?', (r['case_id'],)).fetchone()
+        if c:
+            import pageprobe
+            urls = pageprobe.nav_urls(c['content'] or '')
+            if urls:
+                return pageprobe.page_key(urls[-1])
+    return ''
+
+
+def _fill_pages(con, pid, limit=60):
+    """Finds the screen of lessons that do not have one yet (a few per call: each may read a run's events)."""
+    rs = con.execute('SELECT id, run_id, case_id FROM lessons WHERE project_id=? AND active=1 AND page IS NULL '
+                     'ORDER BY hits DESC, id DESC LIMIT ?', (pid, limit)).fetchall()
     for r in rs:
-        tip = ' '.join((r['avoid'] or r['fix'] or '').split())[:400]
-        out.append(f'- {r["title"]}: {tip}')
+        try:
+            pg = _page_of_lesson(con, r)[:191]
+        except Exception:
+            pg = ''
+        with con:
+            con.execute('UPDATE lessons SET page=? WHERE id=?', (pg, r['id']))
+
+
+SCREEN_MAX = 20   # lessons of the screens this test touches, given first as MUST follow
+
+
+def prompt_text(con, pid, pages=None):
+    """Lessons as prompt lines for the AI that writes test cases ('' when there are none). App bugs are left out:
+    they say nothing about how to write a test. With pages (the screens this test touches, e.g. ['customer/add']):
+    the lessons learned on those screens come first as MUST follow - the top lessons of the whole project by hits
+    were mostly about other screens, and the one that mattered (TC-229: Country opens as India) was ignored."""
+    pages = [p for p in (pages or []) if p]
+    screen = []
+    if pages:
+        try:
+            _fill_pages(con, pid)
+            marks = ','.join('?' * len(pages))
+            screen = con.execute(f"SELECT id, title, avoid, fix, page FROM lessons WHERE project_id=? AND active=1 "
+                                 f"AND kind<>'app_bug' AND page IN ({marks}) ORDER BY hits DESC, id DESC LIMIT ?",
+                                 (pid, *pages, SCREEN_MAX)).fetchall()
+        except Exception as e:   # never block the prompt on this
+            print(f' * screen lessons: {e}')
+    rs = con.execute("SELECT id, title, avoid, fix FROM lessons WHERE project_id=? AND active=1 AND kind<>'app_bug' "
+                     'ORDER BY hits DESC, id DESC LIMIT ?', (pid, PROMPT_MAX)).fetchall()
+    own = {r['id'] for r in screen}
+    rs = [r for r in rs if r['id'] not in own][:max(10, PROMPT_MAX - len(screen))]
+    if not rs and not screen:
+        return ''
+    tip = lambda r: ' '.join((r['avoid'] or r['fix'] or '').split())[:400]
+    out = []
+    if screen:
+        out.append(f"Lessons learned ON THE SCREENS THIS TEST USES ({', '.join(pages)}) - MUST follow, each cost a failed run:")
+        out += [f'- [{r["page"]}] {r["title"]}: {tip(r)}' for r in screen]
+    if rs:
+        out.append('Lessons learned in this project (mistakes made before - do not repeat them):')
+        out += [f'- {r["title"]}: {tip(r)}' for r in rs]
     return '\n'.join(out)
 
 

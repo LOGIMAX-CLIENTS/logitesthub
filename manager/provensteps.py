@@ -29,7 +29,10 @@ _CACHE, _LOCK = {}, threading.Lock()   # run id -> [(page, text, status, error)]
 
 def page_of(url):
     """'https://site/staging/admin/index.php/payment/add?x=1' -> 'payment/add' (the controller / method part)."""
-    p = urlparse(str(url or '')).path
+    u = urlparse(str(url or ''))
+    p = u.path
+    if u.fragment.startswith('/'):   # a single-page app routes in the hash: '.../#/customer/add' -> 'customer/add'
+        p = u.fragment.split('?')[0]
     if '/index.php/' in p:   # CodeIgniter: controller / method, then ids
         return '/'.join([x for x in p.split('/index.php/', 1)[1].split('/') if x][:2])
     return '/'.join([x for x in p.split('/') if x][-2:])
@@ -47,7 +50,7 @@ def _steps(run_id, run_dir):
         st = s.get('status')
         if st == 'passed' and any(SHAKY.search(str(w)) for w in s.get('warnings') or []):
             st = 'shaky'   # "passed", but the click hit a loading overlay / another element: not proof it works
-        out.append((page_of(s['url']), text, st, str(s.get('error') or '')))
+        out.append((page_of(s['url']), text, st, str(s.get('error') or ''), s['url']))
     with _LOCK:
         if len(_CACHE) > 2000:
             _CACHE.clear()
@@ -62,11 +65,14 @@ def collect(con, pid):
                        "ORDER BY r.id DESC LIMIT ?", (pid, MAX_RUNS)).fetchall()
     pages = {}
     for r in reversed(rows):   # oldest first: the order of steps on a page stays the order a user does them
-        for page, text, status, error in _steps(r['id'], r['run_dir']):
+        urls = {}
+        for page, text, status, error, url in _steps(r['id'], r['run_dir']):
+            urls.setdefault((r['id'], page), url)
             if not page:
                 continue
-            pg = pages.setdefault(page, {'worked': {}, 'failed': {}, 'last': 0, 'cases': set()})
+            pg = pages.setdefault(page, {'worked': {}, 'failed': {}, 'last': 0, 'cases': set(), 'url': ''})
             pg['last'] = r['id']
+            pg['url'] = urls.get((r['id'], page)) or pg['url']
             pg['cases'].add(r['case_id'])
             if status == 'passed':
                 pg['worked'][text] = pg['worked'].get(text, 0) + 1
@@ -77,13 +83,12 @@ def collect(con, pid):
     return pages
 
 
-def proven_text(con, pid, talk='', case_id=None):
+def _ranked(con, pid, talk, case_id):
+    """[(page, info)] of the project's run pages that match the chat, best first ([] on any error)."""
     try:
         pages = collect(con, pid)
     except Exception:   # never block the chat on this
-        return ''
-    if not pages:
-        return ''
+        return []
     words = set(WORD.findall((talk or '').lower())) - STOP
 
     def score(item):
@@ -94,7 +99,16 @@ def proven_text(con, pid, talk='', case_id=None):
         path_hits = len(set(WORD.findall(page.lower().replace('_', ' '))) & words)
         vocab = set(WORD.findall(' '.join(list(pg['worked']) + list(pg['failed'])).lower())) - STOP
         return (own + 3 * path_hits + min(5, len(vocab & words)), pg['last'])
-    ranked = [x for x in sorted(pages.items(), key=score, reverse=True) if score(x)[0] > 0][:MAX_PAGES]
+    return [x for x in sorted(pages.items(), key=score, reverse=True) if score(x)[0] > 0][:MAX_PAGES]
+
+
+def top_urls(con, pid, talk='', case_id=None, n=2):
+    """The URLs (as last opened in a run) of the screens the chat is most likely about - for the page probe."""
+    return [pg['url'] for _, pg in _ranked(con, pid, talk, case_id) if pg.get('url')][:n]
+
+
+def proven_text(con, pid, talk='', case_id=None):
+    ranked = _ranked(con, pid, talk, case_id)
     if not ranked:
         return ''
     out = ['PROVEN STEPS - from this project\'s latest runs on the real pages (values are examples from those runs; '
