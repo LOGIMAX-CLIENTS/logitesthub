@@ -212,8 +212,9 @@
   function post(url, data) {   // form post: the app's CSRF check applies
     var fd = new FormData(); fd.append('csrf', CSRF); fd.append('payload', JSON.stringify(data));
     return fetch(url, { method: 'POST', body: fd }).then(function (r) {
-      return r.json().catch(function () { return { ok: false, error: 'Unexpected reply from the server (' + r.status + ').' }; });
-    }).catch(function () { return { ok: false, error: 'Cannot reach LogiTestHub. Check the connection and try again.' }; });
+      // lost: the web proxy gave up (502 / 504 after ~5 min) - the server may still finish the turn and save the answer
+      return r.json().catch(function () { return { ok: false, lost: r.status >= 500, error: 'Unexpected reply from the server (' + r.status + ').' }; });
+    }).catch(function () { return { ok: false, lost: true, error: 'Cannot reach LogiTestHub. Check the connection and try again.' }; });
   }
 
   function bubble(role, txt, imgUrls) {
@@ -664,10 +665,11 @@
     markLastUser(bubble('user', msg, sentImgs));
     var thinking = bubble('assistant', 'Starting…'); thinking.classList.add('as-thinking');
     reqId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    var myReq = reqId, started = Date.now();
+    var myReq = reqId, started = Date.now(), turn = null;   // turn: {tid, after} of this request, from /progress
     var poll = setInterval(function () {   // what the server is doing now (reading code, checking the database...)
       if (reqId !== myReq) { clearInterval(poll); return; }
       post(URL_BASE + '/progress', { req: myReq }).then(function (p) {
+        if (p.thread_id && p.after) turn = { tid: p.thread_id, after: p.after };
         if (reqId !== myReq || !p.text) return;
         var secs = Math.round((Date.now() - started) / 1000);
         thinking.querySelector('.as-bubble').textContent = p.text + '…' + (secs >= 10 ? ' (' + secs + 's)' : '');
@@ -677,7 +679,24 @@
     if (sentImgs.length) data.images = sentImgs;   // optional screenshots the tester attached
     var codeSel = document.getElementById('asCodeSel'); if (codeSel) data.code_env_id = codeSel.value;   // '' = no code
     if (lastDraft) { data.draft_title = lastDraft.title.value; data.draft_text = lastDraft.steps.value; }
-    post(URL_SEND, data).then(function (j) {
+    // The proxy gave up on a long turn (504) but the server goes on and saves the answer: wait for it here (up to 20
+    // minutes) instead of showing "Unexpected reply (504)" - the tester had to reload the chat to see the draft (t=87).
+    function waitForAnswer(j) {
+      if (j.ok || !j.lost || !turn) return j;
+      thinking.querySelector('.as-bubble').textContent = 'Still working on the server (this one is long)… the answer appears here when it is ready.';
+      return new Promise(function (done) {
+        var tries = 0, t = setInterval(function () {
+          if (stopped || ++tries > 240) { clearInterval(t); done(j); return; }
+          fetch(URL_BASE + '/' + turn.tid + '/since/' + turn.after).then(function (r) { return r.json(); }).then(function (a) {
+            if (!a.message) return;
+            clearInterval(t);
+            done(a.message.role === 'assistant' ? { ok: true, thread_id: turn.tid, message: a.message }
+                                                  : { ok: false, thread_id: turn.tid, error: a.message.text });
+          }).catch(function () {});
+        }, 5000);
+      });
+    }
+    post(URL_SEND, data).then(waitForAnswer).then(function (j) {
       thinking.remove();
       if (j.thread_id && !THREAD) {   // a new conversation: show it in the list straight away
         THREAD = j.thread_id; history.replaceState(null, '', URL_BASE + '?t=' + THREAD);

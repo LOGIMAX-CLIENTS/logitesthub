@@ -360,6 +360,12 @@ def set_progress(key, text):
         PROGRESS[key] = {'text': text, 'at': time.time()}
 
 
+# request key -> (thread id, id of the user's message, time): a turn can take longer than the web proxy waits (504 after
+# ~5 minutes, Retail Dev chat t=87, 03-12-2026) while the server still finishes and saves the answer. The page learns
+# the thread here (through /progress) and fetches the answer itself instead of showing "Unexpected reply (504)".
+REQ_THREAD = {}
+
+
 def _kill_tree(proc):
     """Ends the AI process and its children (node -> claude) at once."""
     try:
@@ -682,7 +688,8 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
             if fn:
                 shot_names.append(fn)
                 shots_for_ai.append(ai)
-        add_message(tid, 'user', text, data={'images': shot_names} if shot_names else None)
+        user_mid = add_message(tid, 'user', text, data={'images': shot_names} if shot_names else None)
+        REQ_THREAD[f"{me['username']}:{str(body.get('req') or '')[:40]}"] = (tid, user_mid, time.time())
         b = budget.status(con(), me)
         if not b['ok']:
             msg = b['message'] + ' The Test Assistant needs AI, so it cannot answer until the limit is raised.'
@@ -725,17 +732,7 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
         ce = body.get('code_env_id', env_id)
         code_env = envs.get(con(), ce, me) if str(ce or '').isdigit() else (None if ce == '' else envs.get(con(), None, me))
         run_env = envs.get(con(), env_id, me)
-        for e in {x['id']: x for x in (code_env, run_env) if x}.values():   # a copy over an hour old: latest code first
-            coderepo.refresh(e, lambda e=e: set_progress(key, f"Getting the latest code of {e['name']}"))
-        code = coderepo.code_dir(code_env)
-        import knowledge   # flow docs (knowledge_brain) that match what the user is talking about
         talk = '\n'.join(h['text'] for h in hist if h['role'] == 'user')
-        import brain   # the app repo's own knowledge_brain (code under test), with "is it out of date?" from git
-        flows = brain.context(coderepo.code_dir(envs.get(con(), env_id, me)) or code, talk) \
-            or knowledge.for_conversation(p['name'], talk)
-        live =knowledge.settings_text(p['name'], envs.get(con(), env_id, me))   # profile / retail settings, read now
-        if live:
-            flows = (flows + '\n' if flows else '') + live
         import provensteps   # what already worked / never worked on these pages in this project's runs
         import pageprobe   # the screens this test uses, read live from the environment (nothing saved)
         trow = con().execute('SELECT case_id FROM chat_threads WHERE id=?', (tid,)).fetchone()
@@ -746,8 +743,31 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
             urls = provensteps.top_urls(con(), p['id'], talk, trow['case_id'] if trow else None)
         urls = pageprobe.rebase(urls, run_env['base_url'] if run_env else '')
         screens = [pageprobe.page_key(u) for u in urls]
+        facts, probe_job = {}, None
+        if run_env and urls:   # opened while the code is fetched below: a browser and git do not wait for each other
+            def _probe(env=dict(run_env), todo=urls[:pageprobe.MAX_URLS]):
+                c1 = db.connect()
+                try:
+                    facts.update(pageprobe.facts_for(c1, p, env, todo, lambda t: set_progress(key, t)))
+                finally:
+                    c1.close()
+            probe_job = threading.Thread(target=_probe, daemon=True)
+            probe_job.start()
+        for e in {x['id']: x for x in (code_env, run_env) if x}.values():   # a copy over an hour old: latest code first
+            coderepo.refresh(e, lambda e=e: set_progress(key, f"Getting the latest code of {e['name']}"))
+        code = coderepo.code_dir(code_env)
+        import knowledge   # flow docs (knowledge_brain) that match what the user is talking about
+        import brain   # the app repo's own knowledge_brain (code under test), with "is it out of date?" from git
+        flows = brain.context(coderepo.code_dir(envs.get(con(), env_id, me)) or code, talk) \
+            or knowledge.for_conversation(p['name'], talk)
+        live =knowledge.settings_text(p['name'], envs.get(con(), env_id, me))   # profile / retail settings, read now
+        if live:
+            flows = (flows + '\n' if flows else '') + live
         context = project_context(con(), p, env_id, code_env if code else None, me, screens) + ('\n' + flows if flows else '')
-        facts = pageprobe.facts_for(con(), p, run_env, urls[:pageprobe.MAX_URLS], lambda t: set_progress(key, t))
+        if probe_job:
+            if probe_job.is_alive():
+                set_progress(key, 'Reading the screen on ' + run_env['name'])
+            probe_job.join(pageprobe.TIMEOUT + 15)
         if facts:
             context += '\n' + pageprobe.facts_text(facts)
         proven = provensteps.proven_text(con(), p['id'], talk, trow['case_id'] if trow else None)
@@ -923,8 +943,29 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
         now = time.time()
         for k in [k for k, v in list(PROGRESS.items()) if now - v['at'] > 900]:   # turns that ended with an error
             PROGRESS.pop(k, None)
-        p = PROGRESS.get(f"{current_user()['username']}:{req}")
-        return jsonify({'ok': True, 'text': p['text'] if p else None})
+        k = f"{current_user()['username']}:{req}"
+        for x in [x for x, v in list(REQ_THREAD.items()) if now - v[2] > 3600]:
+            REQ_THREAD.pop(x, None)
+        p, th = PROGRESS.get(k), REQ_THREAD.get(k)
+        return jsonify({'ok': True, 'text': p['text'] if p else None,
+                        'thread_id': th[0] if th else None, 'after': th[1] if th else None})
+
+    @bp.route('/projects/<int:pid>/assistant/<int:tid>/since/<int:after>')
+    @login_required
+    def since(pid, tid, after):
+        """The first answer (assistant / system message) saved in this chat after message `after` - the page asks for it
+        when the web proxy gave up on a long turn (504) while the server went on. None while it is still working."""
+        t = thread_or_404(pid, tid)
+        if t['created_by'] != current_user()['username']:
+            abort(403)
+        r = con().execute("SELECT id, role, text, data FROM chat_messages WHERE thread_id=? AND id>? AND role IN "
+                          "('assistant', 'system') ORDER BY id LIMIT 1", (tid, after)).fetchone()
+        if r:
+            try:
+                r['data'] = json.loads(r['data']) if r['data'] else None
+            except ValueError:
+                r['data'] = None
+        return jsonify({'ok': True, 'message': r})
 
     @bp.route('/projects/<int:pid>/assistant/stop', methods=['POST'])
     @login_required
