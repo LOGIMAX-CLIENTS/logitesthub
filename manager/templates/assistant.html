@@ -605,6 +605,10 @@
         ' checks a dropdown / hidden value against a number guessed from the database. It will likely fail: ' +
         'ask the assistant to check the visible text instead, or remove ' + (d.lint.length > 1 ? 'those steps' : 'that step') + '.'));
     }
+    if (d.draft && d.live && d.live.length) {   // the live screen still disagrees after the fix round: say which steps
+      row.appendChild(el('div', 'small t-fail', '⚠️ The live screen differs from ' + (d.live.length > 1 ? 'steps ' : 'step ') +
+        d.live.slice(0, 5).map(function (x) { return x.n + ' (' + x.problem + ')'; }).join('; ') + '. Ask the assistant to fix it before a run.'));
+    }
     if (d.draft) row.appendChild(draftCard(d, m.id));
     scrollDown();
   }
