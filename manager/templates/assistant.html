@@ -602,9 +602,13 @@
       row.appendChild(pf);
     }
     if (d.draft && d.lint && d.lint.length) {   // still there after the assistant was asked to fix it: say so before a run
-      row.appendChild(el('div', 'small t-fail', '⚠️ Step ' + d.lint.map(function (x) { return x.n; }).join(', ') +
+      var rowLint = d.lint.filter(function (x) { return x.kind === 'row'; }), idLint = d.lint.filter(function (x) { return x.kind !== 'row'; });
+      if (idLint.length) row.appendChild(el('div', 'small t-fail', '⚠️ Step ' + idLint.map(function (x) { return x.n; }).join(', ') +
         ' checks a dropdown / hidden value against a number guessed from the database. It will likely fail: ' +
-        'ask the assistant to check the visible text instead, or remove ' + (d.lint.length > 1 ? 'those steps' : 'that step') + '.'));
+        'ask the assistant to check the visible text instead, or remove ' + (idLint.length > 1 ? 'those steps' : 'that step') + '.'));
+      if (rowLint.length) row.appendChild(el('div', 'small t-fail', '⚠️ Step ' + rowLint.map(function (x) { return x.n; }).join(', ') +
+        ' checks the report / list without tying the value to the record\'s own row, so it can pass for the wrong row. ' +
+        'Ask the assistant to check each record\'s row by its key and column.'));
     }
     if (d.draft && d.live && d.live.length) {   // the live screen still disagrees after the fix round: say which steps
       row.appendChild(el('div', 'small t-fail', '⚠️ The live screen differs from ' + (d.live.length > 1 ? 'steps ' : 'step ') +

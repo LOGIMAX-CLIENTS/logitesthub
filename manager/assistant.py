@@ -896,7 +896,7 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
                 break
             set_progress(key, 'Fixing the draft: ' + ' and '.join(w for w, bad in [
                 ('a database check failed', checks and not checks[-1]['ok']), ('a field id is not in the code', bad_el),
-                ('a step checks a guessed id', lint), ('the live screen differs', live)] if bad))
+                ('a step check failed', lint), ('the live screen differs', live)] if bad))
             said = (data.get('reply') or '') + ('\nDRAFT: ' + draft.get('title', '') + '\n' + draft_to_text(draft) if draft else '')
             hist2 = hist + [{'role': 'assistant', 'text': said}, {'role': 'user', 'text': '\n'.join(notes)}]
             data2, usage2, model2, err2 = ask_ai(hist2, context, code, key)
