@@ -610,6 +610,12 @@
       row.appendChild(el('div', 'small t-fail', '⚠️ The live screen differs from ' + (d.live.length > 1 ? 'steps ' : 'step ') +
         d.live.slice(0, 5).map(function (x) { return x.n + ' (' + x.problem + ')'; }).join('; ') + '. Ask the assistant to fix it before a run.'));
     }
+    if (d.lookups && d.lookups.length) {   // values it read from the database itself instead of asking the tester
+      row.appendChild(el('div', 'small text-muted', '🔎 Read from the database: ' + d.lookups.map(function (x) {
+        return (x.why || 'value') + ' → ' + (x.ok ? ((x.rows || []).slice(0, 3).map(function (r) { return r.join(', '); }).join(' | ') || 'no rows')
+                                                : 'could not read (' + (x.error || '') + ')');
+      }).join('; ')));
+    }
     if (d.draft) row.appendChild(draftCard(d, m.id));
     scrollDown();
   }
