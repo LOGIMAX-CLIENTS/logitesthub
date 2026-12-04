@@ -285,6 +285,43 @@ def preflight(draft, env):
     return out
 
 
+MAX_LOOKUPS = 3        # read-only SELECTs the assistant may ask for in one answer
+LOOKUP_ROWS = 10       # rows of each lookup shown back to it
+
+
+def run_lookups(lookups, env):
+    """The assistant's "lookups" (values the draft's shape depends on, e.g. a scheme's total_installments) run read-only
+    on env's database -> [{why, sql, ok, columns, rows, count, error}]. Before this the assistant asked the user
+    "how many instalments does the scheme have?" three turns in a row (Retail Dev, chat t=90, 04-12-2026)."""
+    import envs
+    out = []
+    for lk in [x for x in lookups or [] if isinstance(x, dict) and str(x.get('sql') or '').strip()][:MAX_LOOKUPS]:
+        r = {'why': str(lk.get('why') or '')[:200], 'sql': str(lk['sql']).strip()[:2000]}
+        try:
+            if not env or not envs.db_configured(env):
+                raise envs.DbError(f'"{env["name"] if env else "?"}" has no database LogiTestHub can read')
+            q = envs.db_query(env, r['sql'])
+            r.update(ok=True, columns=q['columns'], rows=q['rows'][:LOOKUP_ROWS], count=q['count'])
+        except envs.DbError as e:
+            r.update(ok=False, error=str(e)[:300])
+        out.append(r)
+    return out
+
+
+def lookups_note(results, env_name):
+    """The lookup results as the next message to the assistant."""
+    lines = [f'DATABASE LOOKUP (read-only, on {env_name}) - use these values; do not ask the user for them:']
+    for i, r in enumerate(results or [], 1):
+        if r.get('ok'):
+            rows = '; '.join(', '.join(f'{c}={v}' for c, v in zip(r['columns'], row)) for row in r['rows']) or 'no rows'
+            more = f' (+{r["count"] - len(r["rows"])} more rows)' if r['count'] > len(r['rows']) else ''
+            lines.append(f'{i}. {r["why"]}: {r["sql"]} -> {rows}{more}')
+        else:
+            lines.append(f'{i}. {r["why"]}: {r["sql"]} -> FAILED: {r.get("error")}')
+    lines.append('Now write the draft (lookups = []), or fix a failed lookup from the code.')
+    return '\n'.join(lines)
+
+
 SETUP_STEP = re.compile(r'^set ?up sql "(?P<q>.+)"\.?$', re.I)
 
 
@@ -705,6 +742,8 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
             elif m['role'] == 'assistant':
                 d = m['data'] or {}
                 t = m['text']
+                if d.get('lookups'):
+                    t += '\n' + lookups_note(d['lookups'], 'the Run-on environment')
                 if d.get('draft'):
                     t += '\nDRAFT: ' + d['draft'].get('title', '') + '\n' + draft_to_text(d['draft'])
                 hist.append({'role': 'assistant', 'text': t})
@@ -787,6 +826,31 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
             msg = friendly_ai_error(err)
             add_message(tid, 'system', msg)
             return jsonify({'ok': False, 'thread_id': tid, 'error': msg})
+
+        def add_usage(u2):
+            nonlocal usage
+            usage = usage if isinstance(usage, dict) else {}
+            for k in ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'):
+                usage[k] = (usage or {}).get(k, 0) + (u2 or {}).get(k, 0)
+        looked = []
+        for _look in range(2):   # the values it asked the database for go back to it in the same turn
+            want = [x for x in data.get('lookups') or [] if isinstance(x, dict) and x.get('sql')]
+            if not want or not run_env:
+                break
+            set_progress(key, f"Reading {len(want[:MAX_LOOKUPS])} value(s) from the {run_env['name']} database")
+            res = run_lookups(want, run_env)
+            looked += res
+            hist = hist + [{'role': 'assistant', 'text': (data.get('reply') or '') + '\nLOOKUPS: ' +
+                            '; '.join(r['sql'] for r in res)},
+                           {'role': 'user', 'text': lookups_note(res, run_env['name'])}]
+            set_progress(key, 'Writing the draft with the values from the database')
+            data2, usage2, model2, err2 = ask_ai(hist, context, code, key)
+            if err2 == STOPPED:
+                return jsonify({'ok': False, 'stopped': True, 'thread_id': tid})
+            if err2 or not data2:
+                break
+            add_usage(usage2)
+            data = data2
         draft = data.get('draft')
         import elementcheck
         code_root = coderepo.code_dir(run_env) or code   # the code of the site the test runs on, else the one it read
@@ -838,8 +902,7 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
             data2, usage2, model2, err2 = ask_ai(hist2, context, code, key)
             if err2 or not data2:
                 break
-            for k in ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'):
-                usage[k] = (usage or {}).get(k, 0) + (usage2 or {}).get(k, 0)
+            add_usage(usage2)
             data, draft = data2, data2.get('draft') or draft
             hist = hist2
             checks, elems = check(draft)
@@ -854,7 +917,7 @@ def register(app, con, login_required, current_user, project_or_404, start_case_
         PROGRESS.pop(key, None)
         u = data.get('understanding') or {}
         out = {'preflight': {'env': run_env['name'] if run_env else None, 'checks': checks} if checks else None,
-               'lint': lint or None, 'live': live or None,
+               'lint': lint or None, 'live': live or None, 'lookups': looked or None,
                'elements': {'checked': len(elems), 'missing': [e for e in elems if not e['ok']]} if elems else None,
                'readiness': data.get('readiness') if isinstance(data.get('readiness'), dict) else None,
                'understanding': u, 'questions': data.get('questions') or [], 'choices': data.get('choices') or [], 'draft': draft,

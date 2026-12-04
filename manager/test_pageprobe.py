@@ -43,6 +43,26 @@ class Check(unittest.TestCase):
                        {'text': 'Assert the Country (#country) is required and empty.'}]}
         self.assertEqual(pageprobe.check(d, FACTS), [])
 
+    def test_option_loaded_after_parent(self):
+        # payment/add: Employee is empty until a Branch is picked (run #6163: 'Developer Logimax' is not in its list)
+        facts = {'payment/add': {'fields': [
+            {'id': '#branch_select', 'label': 'Branch', 'type': 'select-one', 'value': '', 'options': ['HEAD OFFICE'],
+             'options_count': 1},
+            {'id': '#employee_select', 'label': 'Select employee', 'type': 'select-one', 'value': '', 'options': [],
+             'options_count': 0, 'after': {'parent': 'Branch (#branch_select)', 'picked': 'HEAD OFFICE',
+                                           'options': ['Developer - 1111111111', 'Support -'], 'options_count': 2}}]}}
+        d = {'steps': [{'text': 'Navigate to {{base_url}}index.php/payment/add.'},
+                       {'text': "Select 'HEAD OFFICE' from the Branch dropdown (#branch_select)."},
+                       {'text': "Select 'Developer Logimax' from the Select employee dropdown (#employee_select)."}]}
+        p = pageprobe.check(d, facts)
+        self.assertEqual([x['n'] for x in p], [3])
+        self.assertIn('after Branch (#branch_select) is picked', p[0]['problem'])
+        self.assertIn('Developer - 1111111111', p[0]['problem'])
+        d['steps'][2]['text'] = "Select 'Developer - 1111111111' from the Select employee dropdown (#employee_select)."
+        self.assertEqual(pageprobe.check(d, facts), [])
+        self.assertIn('after Branch (#branch_select) is picked: 2 options: Developer - 1111111111',
+                      pageprobe.facts_text(facts))
+
 
 class Urls(unittest.TestCase):
     def test_nav_and_rebase(self):

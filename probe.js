@@ -127,6 +127,52 @@ async function findTraps(page) {
   }, MAX_TRAPS).catch(() => []);
 }
 
+// A dropdown whose options the page loads only after another one is picked (eTail payment/add: Employee is empty until
+// a Branch is chosen), so the first read shows "0 options" and a wrong option name in the draft is not caught (run
+// #6163 failed on "Developer Logimax"; the list has "Developer - 1111111111"). Pick the first option of each empty
+// dropdown in screen order (parent before child, up to MAX_PARENTS), wait for the page's own script, and read the
+// dropdowns whose list changed. Only the form on screen changes - nothing is clicked or saved.
+const MAX_PARENTS = 4;
+async function findDependents(page) {
+  return page.evaluate(async ({ MAX_PARENTS, MAX_OPTIONS }) => {
+    const vis = n => !!n && n.offsetParent !== null && getComputedStyle(n).visibility !== 'hidden';
+    const txt = s => (s || '').replace(/\s+/g, ' ').trim();
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const key = el => (el.id ? '#' + el.id : (el.name ? `[name=${el.name}]` : ''));
+    const shown = el => vis(el) || (el.nextElementSibling && /select2/.test(el.nextElementSibling.className || '') && vis(el.nextElementSibling));
+    const selects = () => [...document.querySelectorAll('select')].filter(el => key(el) && !el.disabled && shown(el));
+    const opts = el => [...el.options].filter(o => o.value !== '').map(o => txt(o.text).slice(0, 40));
+    const labelOf = el => {
+      const l = el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      const g = el.closest('.form-group');
+      return txt((l && l.innerText) || (g && g.querySelector('label') && g.querySelector('label').innerText) || key(el))
+        .replace(/\s*\*\s*/g, ' ').trim().slice(0, 40);
+    };
+    const out = {}, tried = new Set();
+    for (let i = 0; i < MAX_PARENTS; i++) {
+      const parent = selects().find(el => !tried.has(key(el)) && !el.value && opts(el).length);
+      if (!parent) break;
+      tried.add(key(parent));
+      const before = new Map(selects().filter(el => el !== parent).map(el => [key(el), opts(el).join('|')]));
+      const first = [...parent.options].find(o => o.value !== '');
+      parent.value = first.value;
+      parent.dispatchEvent(new Event('change', { bubbles: true }));   // also runs jQuery / Select2 handlers (one call, one AJAX)
+      let changed = [];
+      for (let t = 0; t < 12; t++) {   // up to ~3.6 s for the page's AJAX to fill the child list
+        await sleep(300);
+        changed = selects().filter(el => el !== parent && before.has(key(el)) && before.get(key(el)) !== opts(el).join('|'));
+        if (changed.length && t >= 2) break;
+      }
+      for (const el of changed) {
+        const o = opts(el);
+        if (o.length) out[key(el)] = { parent: `${labelOf(parent)} (${key(parent)})`, picked: txt(first.text).slice(0, 40),
+          options_count: o.length, options: o.slice(0, MAX_OPTIONS) };
+      }
+    }
+    return out;
+  }, { MAX_PARENTS, MAX_OPTIONS }).catch(() => ({}));
+}
+
 (async () => {
   const a = args(process.argv.slice(2));
   const out = { ok: false, error: '', pages: [] };
@@ -155,6 +201,8 @@ async function findTraps(page) {
         p.final_url = page.url();
         Object.assign(p, await readPage(page));
         p.traps = await findTraps(page);
+        const deps = await findDependents(page);   // last: it changes the dropdowns on screen
+        for (const f of p.fields || []) if (f.id && deps[f.id]) f.after = deps[f.id];
       } catch (e) {
         p.error = mask(e.message.split('\n')[0]).slice(0, 300);
       }
