@@ -215,6 +215,10 @@ def _field_line(f):
         n = f.get('options_count') or 0
         s += (' Select2' if f.get('select2') else '') + f' [{n} options' + (
             ': ' + ', '.join(f.get('options')[:12]) + (' ...' if n > 12 else '') if n else ' - filled later by the page') + ']'
+        a = f.get('after') or {}
+        if a.get('options'):   # the list the page loads once another dropdown is picked: what a Select step really sees
+            s += (f" [after {a.get('parent')} is picked: {a.get('options_count') or len(a['options'])} options: "
+                  + ', '.join(a['options'][:15]) + (' ...' if (a.get('options_count') or 0) > 15 else '') + ']')
     return s + (' - ' + '; '.join(flags) if flags else '')
 
 
@@ -247,6 +251,16 @@ def facts_text(facts):
         if btn:
             out.append('  Buttons: ' + ', '.join(btn[:20]))
     return '\n'.join(out)[:9000]
+
+
+def _full_options(f):
+    """(the whole option list a Select step chooses from, where it was read) - ([], '') when only part of it is known.
+    A list the page loads after another dropdown is picked wins (eTail payment/add Employee, empty until a Branch)."""
+    a = f.get('after') or {}
+    if a.get('options') and (a.get('options_count') or 0) == len(a['options']):
+        return a['options'], f" (after {a.get('parent')} is picked)"
+    opts, n = f.get('options') or [], f.get('options_count') or 0
+    return (opts, '') if 1 < n == len(opts) else ([], '')
 
 
 def check(draft, facts):
@@ -287,12 +301,12 @@ def check(draft, facts):
                             f'types into {fid}, but {label} is read-only on the page - typing does nothing'})
             elif low.startswith('select ') and not f.get('readonly'):
                 m2 = re.match(r"^select (['\"])(.+?)\1", text, re.I)
-                opts = f.get('options') or []
-                n_opts = f.get('options_count') or 0
-                if m2 and '{{' not in m2.group(2) and 1 < n_opts == len(opts) and \
+                opts, where = _full_options(f)
+                if m2 and '{{' not in m2.group(2) and opts and \
                         not any(m2.group(2).lower() in o.lower() for o in opts):
                     out.append({'n': n, 'text': text[:200], 'problem':
-                                f"selects '{m2.group(2)}' in {fid}, but its options on the page are: {', '.join(opts[:15])}"})
+                                f"selects '{m2.group(2)}' in {fid}, but its options on the page{where} are: "
+                                f"{', '.join(opts[:15])} - use the option text exactly as listed"})
         if re.match(r'^(type|type the keys|select|clear|check|uncheck|pick)\b', low):
             seen += ids
     return out
