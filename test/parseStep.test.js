@@ -22,7 +22,14 @@ const CASES = [
   ["Wait 2 seconds.", 'wait', null],
   ["Navigate to {{base_url}}index.php/admin_ret_billing/billing/list.", 'navigate', null],
   ["Remember SQL \"SELECT id FROM t WHERE a = '(#x)'\" as bill.", 'sqlRemember', null],
+  ["Assert the row containing '{{rcpt_2}}' in the report table (#report_payment_daterange) shows 'Credit card' in the 'Mode' column.", 'assertRowCell', '#report_payment_daterange'],
+  ["Assert the row with 'ATM-25-SA-00010' in the bill list (#billing_list) shows '1,250.00' in the Net Amount column.", 'assertRowCell', '#billing_list'],
 ];
+
+test('a report row is found by its key and its cell by the column header (TC-637)', () => {
+  const a = parseStep("Assert the row containing '{{rcpt_2}}' in the report table (#report_payment_daterange) shows 'Credit card' in the 'Mode' column.");
+  assert.deepStrictEqual([a.key, a.value, a.column, a.target], ['{{rcpt_2}}', 'Credit card', 'Mode', 'report table']);
+});
 
 for (const [step, kind, css] of CASES) {
   test(step, () => {
